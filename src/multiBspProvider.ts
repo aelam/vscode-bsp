@@ -4,6 +4,7 @@ import { BspConnectionManager, BspConnection } from './bspConnectionManager';
 import { BuildTarget, BuildTargetIdentifier } from './bspTypes';
 import { logError, logInfo } from './logger';
 import { BuildContextProvider, ContextTreeItem } from './buildContextProvider';
+import { connectionActivity } from './bspConnectionActivity';
 
 export type BspExplorerItem = BspTreeItem | ContextTreeItem;
 
@@ -13,17 +14,21 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
     private favoriteTargets = new Map<string, Set<string>>();
     private legacyFavorites = new Set<string>();
     private context?: vscode.ExtensionContext;
+    private backgroundTaskState: string;
 
     private subscriptions: vscode.Disposable[];
 
     constructor(private connectionManager: BspConnectionManager, context?: vscode.ExtensionContext,
         private contexts?: BuildContextProvider) {
         this.context = context;
+        this.backgroundTaskState = this.getBackgroundTaskState();
         const updateTargets = () => { this.migrateLegacyFavorites(); this.refresh(); };
         this.subscriptions = [
             connectionManager.onDidChangeConnections(updateTargets),
             connectionManager.onDidChangeOperations(() => this.refresh()),
-            connectionManager.onDidChangeBackgroundTasks(() => this.refresh()),
+            connectionManager.onDidChangeBackgroundTasks(() => {
+                if (this.backgroundTaskState !== this.getBackgroundTaskState()) { this.refresh(); }
+            }),
             connectionManager.onDidUpdateTargets(updateTargets)
         ];
         if (contexts) {
@@ -33,7 +38,13 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
     }
 
     refresh(): void {
+        this.backgroundTaskState = this.getBackgroundTaskState();
         this._onDidChangeTreeData.fire();
+    }
+
+    private getBackgroundTaskState(): string {
+        return JSON.stringify(this.connectionManager.getAllConnections().filter(connection => connection.connected)
+            .map(connection => [connection.id, connection.client.backgroundTasks.active.map(task => [task.id, task.title])]));
     }
 
     dispose(): void {
@@ -148,9 +159,10 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
     }
 
     getTreeItem(element: BspExplorerItem): vscode.TreeItem {
-        if (element instanceof ContextTreeItem) { return element; }
+        if (element instanceof ContextTreeItem) { return this.contexts?.getTreeItem(element) ?? element; }
         const target = element.buildTarget;
         const connection = element.connectionId ? this.connectionManager.getConnection(element.connectionId) : undefined;
+        if (element.type === 'connection' && connection) { return this.updateConnectionItem(element, connection); }
         if (!target || !connection?.connected) { return element; }
         const operation = connection.client.operations.get(target.id.uri);
         if (element.type === 'buildTarget' && !/loading|disconnected/.test(element.contextValue ?? '')) {
@@ -174,9 +186,8 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
             if (operation) {
                 element.contextValue += operation.cancelling ? ' busy cancelling' : ' busy';
                 if (!operation.cancellable) { element.contextValue += ' nonCancellable'; }
-                element.description = operation.message.replace(/\s+/g, ' ');
-                element.iconPath = new vscode.ThemeIcon('loading~spin');
-                element.tooltip += `\n${operation.message}`;
+                element.description = operation.status;
+                element.tooltip += `\n${operation.status}`;
             }
         }
         return element;
@@ -228,13 +239,23 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
             
             item.id = JSON.stringify(['connection', connection.id]);
             item.connectionId = connection.id;
-            item.description = this.getConnectionDescription(connection);
-            item.tooltip = this.getConnectionTooltip(connection);
-            item.contextValue = this.getConnectionContextValue(connection);
-            item.iconPath = this.getConnectionIcon(connection);
-            
-            return item;
+            return this.updateConnectionItem(item, connection);
         });
+    }
+
+    private updateConnectionItem(item: BspTreeItem, connection: BspConnection): BspTreeItem {
+        item.description = this.getConnectionDescription(connection);
+        item.tooltip = this.getConnectionTooltip(connection);
+        item.contextValue = this.getConnectionContextValue(connection);
+        item.iconPath = this.getConnectionIcon(connection);
+        const activity = connection.connected ? connectionActivity(connection.client) : undefined;
+        if (activity) {
+            item.description = activity.description;
+            item.tooltip += `\n\n${activity.tooltip}`;
+            item.iconPath = new vscode.ThemeIcon('loading~spin');
+            item.contextValue += activity.canCancel ? ' busy canCancel' : ' busy';
+        }
+        return item;
     }
 
     private async getConnectionGroups(connectionId: string): Promise<BspExplorerItem[]> {
