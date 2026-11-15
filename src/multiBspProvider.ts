@@ -14,17 +14,21 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
     private favoriteTargets = new Map<string, Set<string>>();
     private legacyFavorites = new Set<string>();
     private context?: vscode.ExtensionContext;
+    private backgroundTaskState: string;
 
     private subscriptions: vscode.Disposable[];
 
     constructor(private connectionManager: BspConnectionManager, context?: vscode.ExtensionContext,
         private contexts?: BuildContextProvider) {
         this.context = context;
+        this.backgroundTaskState = this.getBackgroundTaskState();
         const updateTargets = () => { this.migrateLegacyFavorites(); this.refresh(); };
         this.subscriptions = [
             connectionManager.onDidChangeConnections(updateTargets),
             connectionManager.onDidChangeOperations(() => this.refresh()),
-            connectionManager.onDidChangeBackgroundTasks(() => this.refresh()),
+            connectionManager.onDidChangeBackgroundTasks(() => {
+                if (this.backgroundTaskState !== this.getBackgroundTaskState()) { this.refresh(); }
+            }),
             connectionManager.onDidUpdateTargets(updateTargets)
         ];
         if (contexts) {
@@ -34,7 +38,13 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
     }
 
     refresh(): void {
+        this.backgroundTaskState = this.getBackgroundTaskState();
         this._onDidChangeTreeData.fire();
+    }
+
+    private getBackgroundTaskState(): string {
+        return JSON.stringify(this.connectionManager.getAllConnections().filter(connection => connection.connected)
+            .map(connection => [connection.id, connection.client.backgroundTasks.active.map(task => [task.id, task.title])]));
     }
 
     dispose(): void {
@@ -176,8 +186,8 @@ export class MultiBspProvider implements vscode.TreeDataProvider<BspExplorerItem
             if (operation) {
                 element.contextValue += operation.cancelling ? ' busy cancelling' : ' busy';
                 if (!operation.cancellable) { element.contextValue += ' nonCancellable'; }
-                element.description = operation.description;
-                element.tooltip += `\n${operation.description}`;
+                element.description = operation.status;
+                element.tooltip += `\n${operation.status}`;
             }
         }
         return element;

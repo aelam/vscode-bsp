@@ -3,7 +3,7 @@ import { CancellationTokenSource } from 'vscode-jsonrpc/node';
 export type TargetOperationKind = 'compile' | 'test' | 'run' | 'debug' | 'reload' | 'clean';
 
 const labels: Record<TargetOperationKind, string> = {
-    compile: 'Building', test: 'Testing', run: 'Starting app', debug: 'Starting debugger', reload: 'Reloading',
+    compile: 'Building', test: 'Testing', run: 'Running', debug: 'Debugging', reload: 'Reloading',
     clean: 'Cleaning build cache'
 };
 
@@ -26,6 +26,8 @@ export class TargetOperation {
 
     get cancellable(): boolean { return this.kind !== 'clean'; }
 
+    get status(): string { return this.cancelling ? 'Cancelling…' : labels[this.kind]; }
+
     get description(): string {
         const percent = this.percent === undefined || this.cancelling ? '' : ` · ${Math.floor(this.percent)}%`;
         return this.message.replace(/\s+/g, ' ') + percent;
@@ -39,7 +41,6 @@ export class TargetOperation {
         if (nextMessage === this.message && nextPercent === this.percent) { return; }
         this.message = nextMessage;
         this.percent = nextPercent;
-        this.changed();
     }
 
     cancel(): void {
